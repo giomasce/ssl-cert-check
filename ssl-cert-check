@@ -493,6 +493,67 @@ date_diff()
     fi
 }
 
+#############################################################################
+# Purpose: Determine the public key algorithm and size used by a certificate
+# Arguments:
+#   $1 -> Certificate file
+#   $2... -> Optional OpenSSL input format arguments (e.g., -inform der)
+# Sets:
+#   KEYINFO -> Algorithm, with the bit length appended for RSA keys
+#############################################################################
+get_key_info()
+{
+    KEYINFO="Unknown"
+    KEY_CERTFILE="${1}"
+    shift
+
+    KEY_TEXT=$("${OPENSSL}" x509 -in "${KEY_CERTFILE}" -noout -text "$@" 2> /dev/null) || return
+
+    # shellcheck disable=SC2016 # awk fields are intentionally evaluated by awk.
+    KEY_DETAILS=$("${PRINTF}" "%s\n" "${KEY_TEXT}" | "${AWK}" '
+        /Public Key Algorithm:/ { algorithm = $NF }
+        /Public-Key: \([0-9]+ bit\)/ {
+            bits = $0
+            sub(/^.*\(/, "", bits)
+            sub(/[^0-9].*$/, "", bits)
+        }
+        /ASN1 OID:/ { asn1_curve = $NF }
+        /NIST CURVE:/ { curve = $NF }
+        END {
+            print algorithm
+            print bits
+            print (curve != "" ? curve : asn1_curve)
+        }
+    ')
+
+    KEYALGORITHM=""
+    KEYBITS=""
+    KEYCURVE=""
+    {
+        read -r KEYALGORITHM
+        read -r KEYBITS
+        read -r KEYCURVE
+    } <<< "${KEY_DETAILS}"
+
+    case "${KEYALGORITHM}" in
+        rsaEncryption|rsassaPss)
+            KEYINFO="RSA"
+            [ -n "${KEYBITS}" ] && KEYINFO="${KEYINFO} ${KEYBITS}"
+            ;;
+        id-ecPublicKey)
+            KEYINFO="ECDSA"
+            [ -n "${KEYCURVE}" ] && KEYINFO="${KEYINFO} ${KEYCURVE}"
+            ;;
+        ED25519) KEYINFO="Ed25519" ;;
+        ED448)   KEYINFO="Ed448" ;;
+        dsaEncryption) KEYINFO="DSA" ;;
+        dhpublicnumber|dhKeyAgreement) KEYINFO="DH" ;;
+        *)
+            [ -n "${KEYALGORITHM}" ] && KEYINFO="${KEYALGORITHM}"
+            ;;
+    esac
+}
+
 #####################################################################
 # Purpose: Print a line with the expiraton interval
 # Arguments:
@@ -504,12 +565,15 @@ date_diff()
 #   $6 -> Issuer of the certificate
 #   $7 -> Common Name
 #   $8 -> Serial Number
+#   $9 -> Public key algorithm (and bit length for RSA)
 #####################################################################
 prints()
 {
     if [ "${NAGIOSSUMMARY}" = "TRUE" ]; then
         return
     fi
+
+    KEY_DISPLAY="${9:-Unknown}"
 
     if [ "${QUIET}" != "TRUE" ] && [ "${ISSUER}" = "TRUE" ] && [ "${VALIDATION}" != "TRUE" ]; then
         if [ "$4" = "Unknown" ]; then
@@ -519,12 +583,12 @@ prints()
             printf -v MIN_DATE "%3s %2d %4d" "${EXPIRE_MONTH}" "${EXPIRE_DAY}" "${EXPIRE_YEAR}"
         fi
         if [ "${NAGIOS}" = "TRUE" ]; then
-            ${PRINTF} "%-35s %-17s %-8s %-11s %s\n" "$1:$2" "$6" "$3" "$MIN_DATE" "|days=$5"
+            ${PRINTF} "%-35s %-17s %-8s %-15s %-11s %s\n" "$1:$2" "$6" "$3" "$KEY_DISPLAY" "$MIN_DATE" "|days=$5"
         else
-            ${PRINTF} "%-35s %-17s %-8s %-11s %4d\n" "$1:$2" "$6" "$3" "$MIN_DATE" "$5"
+            ${PRINTF} "%-35s %-17s %-8s %-15s %-11s %4d\n" "$1:$2" "$6" "$3" "$KEY_DISPLAY" "$MIN_DATE" "$5"
         fi
     elif [ "${QUIET}" != "TRUE" ] && [ "${ISSUER}" = "TRUE" ] && [ "${VALIDATION}" = "TRUE" ]; then
-        ${PRINTF} "%-35s %-35s %-32s %-17s\n" "$1:$2" "$7" "$8" "$6"
+        ${PRINTF} "%-35s %-35s %-32s %-15s %-17s\n" "$1:$2" "$7" "$8" "$KEY_DISPLAY" "$6"
 
     elif [ "${QUIET}" != "TRUE" ] && [ "${VALIDATION}" != "TRUE" ]; then
         if [ "$4" = "Unknown" ]; then
@@ -534,12 +598,12 @@ prints()
             printf -v MIN_DATE "%3s %2d, %4d" "${EXPIRE_MONTH}" "${EXPIRE_DAY}" "${EXPIRE_YEAR}"
         fi
         if [ "${NAGIOS}" = "TRUE" ]; then
-            ${PRINTF} "%-47s %-12s %-12s %s\n" "$1:$2" "$3" "$MIN_DATE" "|days=$5"
+            ${PRINTF} "%-47s %-12s %-15s %-12s %s\n" "$1:$2" "$3" "$KEY_DISPLAY" "$MIN_DATE" "|days=$5"
         else
-            ${PRINTF} "%-47s %-12s %-12s %4d\n" "$1:$2" "$3" "$MIN_DATE" "$5"
+            ${PRINTF} "%-47s %-12s %-15s %-12s %4d\n" "$1:$2" "$3" "$KEY_DISPLAY" "$MIN_DATE" "$5"
         fi
     elif [ "${QUIET}" != "TRUE" ] && [ "${VALIDATION}" = "TRUE" ]; then
-        ${PRINTF} "%-35s %-35s %-32s\n" "$1:$2" "$7" "$8"
+        ${PRINTF} "%-35s %-35s %-32s %-15s\n" "$1:$2" "$7" "$8" "$KEY_DISPLAY"
     fi
 }
 
@@ -553,20 +617,20 @@ print_heading()
 {
     if [ "${NOHEADER}" != "TRUE" ]; then
         if [ "${QUIET}" != "TRUE" ] && [ "${ISSUER}" = "TRUE" ] && [ "${NAGIOS}" != "TRUE" ] && [ "${VALIDATION}" != "TRUE" ]; then
-            ${PRINTF} "\n%-35s %-17s %-8s %-11s %-4s\n" "Host" "Issuer" "Status" "Expires" "Days"
-            echo "----------------------------------- ----------------- -------- ----------- ----"
+            ${PRINTF} "\n%-35s %-17s %-8s %-15s %-11s %-4s\n" "Host" "Issuer" "Status" "Key Algorithm" "Expires" "Days"
+            echo "----------------------------------- ----------------- -------- --------------- ----------- ----"
 
         elif [ "${QUIET}" != "TRUE" ] && [ "${ISSUER}" = "TRUE" ] && [ "${NAGIOS}" != "TRUE" ] && [ "${VALIDATION}" = "TRUE" ]; then
-            ${PRINTF} "\n%-35s %-35s %-32s %-17s\n" "Host" "Common Name" "Serial #" "Issuer"
-            echo "----------------------------------- ----------------------------------- -------------------------------- -----------------"
+            ${PRINTF} "\n%-35s %-35s %-32s %-15s %-17s\n" "Host" "Common Name" "Serial #" "Key Algorithm" "Issuer"
+            echo "----------------------------------- ----------------------------------- -------------------------------- --------------- -----------------"
 
         elif [ "${QUIET}" != "TRUE" ] && [ "${NAGIOS}" != "TRUE" ] && [ "${VALIDATION}" != "TRUE" ]; then
-            ${PRINTF} "\n%-47s %-12s %-12s %-4s\n" "Host" "Status" "Expires" "Days"
-            echo "----------------------------------------------- ------------ ------------ ----"
+            ${PRINTF} "\n%-47s %-12s %-15s %-12s %-4s\n" "Host" "Status" "Key Algorithm" "Expires" "Days"
+            echo "----------------------------------------------- ------------ --------------- ------------ ----"
 
         elif [ "${QUIET}" != "TRUE" ] && [ "${NAGIOS}" != "TRUE" ] && [ "${VALIDATION}" = "TRUE" ]; then
-            ${PRINTF} "\n%-35s %-35s %-32s\n" "Host" "Common Name" "Serial #"
-            echo "----------------------------------- ----------------------------------- --------------------------------"
+            ${PRINTF} "\n%-35s %-35s %-32s %-15s\n" "Host" "Common Name" "Serial #" "Key Algorithm"
+            echo "----------------------------------- ----------------------------------- -------------------------------- ---------------"
         fi
     fi
 }
@@ -647,7 +711,7 @@ set_summary()
 #############################################################
 report_unknown()
 {
-    prints "${1}" "${2}" "${3}" "Unknown" 0 "" "" ""
+    prints "${1}" "${2}" "${3}" "Unknown" 0 "" "" "" "Unknown"
     set_returncode 3
     set_summary 3 "${1}" "${2}" "${3}" 0
 }
@@ -861,6 +925,9 @@ check_file_status() {
     SERIAL=$("${OPENSSL}" x509 -in "${CERT_SOURCE}" -serial -noout "${INFORM_ARGS[@]}" 2> /dev/null | \
              "${SED}" -e 's/serial=//')
 
+    ### Grab the public key algorithm and size from the X.509 certificate
+    get_key_info "${CERT_SOURCE}" "${INFORM_ARGS[@]}"
+
     ### Split the result, and pass the relevant pieces to date2julian
     read -r CERT_MONTH CERT_DAY _ CERT_YEAR _ <<< "${CERTDATE}"
     MONTH=$(getmonth "${CERT_MONTH}")
@@ -881,7 +948,7 @@ check_file_status() {
                 "The SSL certificate for ${HOST} \"(CN: ${COMMONNAME})\" has expired!"
         fi
 
-        prints "${HOST}" "${PORT}" "Expired" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}"
+        prints "${HOST}" "${PORT}" "Expired" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}" "${KEYINFO}"
         RETCODE_LOCAL=2
 
     elif [ "${CERTDIFF}" -lt "${WARNDAYS}" ]; then
@@ -889,11 +956,11 @@ check_file_status() {
             send_mail "${SENDER}" "${ADMIN}" "Certificate for ${HOST} \"(CN: ${COMMONNAME})\" will expire in ${CERTDIFF} days or less" \
                 "The SSL certificate for ${HOST} \"(CN: ${COMMONNAME})\" will expire on ${CERTDATE}"
         fi
-        prints "${HOST}" "${PORT}" "Expiring" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}"
+        prints "${HOST}" "${PORT}" "Expiring" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}" "${KEYINFO}"
         RETCODE_LOCAL=1
 
     else
-        prints "${HOST}" "${PORT}" "Valid" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}"
+        prints "${HOST}" "${PORT}" "Valid" "${CERTDATE}" "${CERTDIFF}" "${CERTISSUER}" "${COMMONNAME}" "${SERIAL}" "${KEYINFO}"
         RETCODE_LOCAL=0
     fi
 
