@@ -175,14 +175,15 @@ start_tls_server() {
     assert_no_internal_errors
 }
 
-@test "-s and -p check a remote TLS endpoint without shell errors" {
+@test "-s and -p check an untrusted remote TLS endpoint" {
     start_tls_server
 
     run_check -s 127.0.0.1 -p "${TLS_PORT}"
 
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"127.0.0.1:${TLS_PORT}"* ]]
-    [[ "${output}" == *"Certificate verify failed"* || "${output}" == *"TLS connection failed"* || "${output}" == *"Unable to parse certificate"* ]]
+    [[ "${output}" == *"Valid"* ]]
+    [[ "${output}" != *"Certificate verify failed"* ]]
     assert_no_internal_errors
 }
 

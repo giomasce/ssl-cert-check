@@ -727,20 +727,6 @@ grep_file()
     [ -r "${2}" ] && "${GREP}" -i -q -- "${1}" "${2}"
 }
 
-#############################################################
-# Purpose: Search temporary OpenSSL output files if they exist
-# Arguments:
-#   $1 -> grep pattern
-#############################################################
-grep_openssl_output()
-{
-    if [ -r "${ERROR_TMP}" ] && "${GREP}" -i -q -- "${1}" "${ERROR_TMP}"; then
-        return 0
-    fi
-
-    [ -r "${CERT_TMP}" ] && "${GREP}" -i -q -- "${1}" "${CERT_TMP}"
-}
-
 ##########################################
 # Purpose: Describe how the script works
 # Arguments:
@@ -813,14 +799,6 @@ check_server_status() {
         OPTIONS+=( "-servername" "${HOSTNAME}" )
     fi
 
-    if [ "${TLSVERIFYRETURN}" = "TRUE" ]; then
-        OPTIONS+=( "-verify_return_error" )
-    fi
-
-    if [ "${TLSVERIFYHOSTNAME}" = "TRUE" ]; then
-        OPTIONS+=( "-verify_hostname" "${HOSTNAME}" )
-    fi
-
     OPTIONS+=( "${TLSFLAG[@]}" )
 
     if [ -n "${TIMEOUT}" ]; then
@@ -849,12 +827,6 @@ check_server_status() {
         report_unknown "${HOSTNAME}" "${PORT}" "Connection timed out"
     elif grep_file "Name or service not known" "${ERROR_TMP}"; then
         report_unknown "${HOSTNAME}" "${PORT}" "Unable to resolve DNS name"
-    elif grep_openssl_output "verify error"; then
-        report_unknown "${HOSTNAME}" "${PORT}" "Certificate verify failed"
-    elif grep_openssl_output "Verification error:"; then
-        report_unknown "${HOSTNAME}" "${PORT}" "Certificate verify failed"
-    elif grep_file "Verify return code: [1-9]" "${CERT_TMP}"; then
-        report_unknown "${HOSTNAME}" "${PORT}" "Certificate verify failed"
     elif [ "${OPENSSL_STATUS}" -ne 0 ] && [ ! -s "${CERT_TMP}" ]; then
         report_unknown "${HOSTNAME}" "${PORT}" "TLS connection failed"
     else
@@ -1060,20 +1032,6 @@ if "${OPENSSL}" s_client -help 2>&1 | "${GREP}" -q -- '-servername'; then
     TLSSERVERNAME="TRUE"
 else
     TLSSERVERNAME="FALSE"
-fi
-
-# Fail remote checks when OpenSSL can verify the chain or hostname and finds
-# a problem. Older OpenSSL releases may not support these flags.
-if "${OPENSSL}" s_client -help 2>&1 | "${GREP}" -q -- '-verify_return_error'; then
-    TLSVERIFYRETURN="TRUE"
-else
-    TLSVERIFYRETURN="FALSE"
-fi
-
-if "${OPENSSL}" s_client -help 2>&1 | "${GREP}" -q -- '-verify_hostname'; then
-    TLSVERIFYHOSTNAME="TRUE"
-else
-    TLSVERIFYHOSTNAME="FALSE"
 fi
 
 # Place to stash temporary files
